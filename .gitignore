@@ -1,0 +1,6 @@
+out/
+cls/
+gen/
+dex/
+test/cls/
+*.jks
