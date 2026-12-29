@@ -75,14 +75,12 @@ final class Xfer {
                 }
             } finally { in.close(); }
             w.out.writeBoolean(ok);
-            if (!ok) r.failed++;
         }
         w.out.writeByte(0);
         w.out.flush();
         r.sent = w.in.readInt();
-        int skipped = w.in.readInt();
-        r.failed += w.in.readInt();
-        r.skipped = Math.max(r.skipped, skipped);
+        r.skipped = w.in.readInt();
+        r.failed += w.in.readInt();   // los que no se pudieron abrir aquí más los que falló el receptor
         return r;
     }
 
@@ -106,7 +104,7 @@ final class Xfer {
             if (!safe(path)) { r.failed++; continue; }
             File f = store.target(type, path);
             if (f == null) { r.failed++; continue; }
-            if (type == FILE || type == APP) f = free(f, size, mtime, taken);
+            if (type == FILE || type == APP) f = free(f, size, mtime, taken, type == APP);
             else f.delete();
             if (f == null) { r.skipped++; continue; }
             target[i] = f;
@@ -177,8 +175,9 @@ final class Xfer {
     }
 
     /** null si ya está; si hay otro distinto con ese nombre, busca "nombre (1)". WhatsApp se reemplaza. */
-    static File free(File f, long size, long mtime, Set<String> taken) {
-        boolean replace = f.getPath().replace('\\', '/').contains("com.whatsapp");
+    static File free(File f, long size, long mtime, Set<String> taken, boolean app) {
+        // un instalador renombrado "base (1).apk" rompería la instalación: también se reemplaza
+        boolean replace = app || f.getPath().replace('\\', '/').contains("com.whatsapp");
         String name = f.getName();
         int dot = name.lastIndexOf('.');
         String base = dot > 0 ? name.substring(0, dot) : name, ext = dot > 0 ? name.substring(dot) : "";

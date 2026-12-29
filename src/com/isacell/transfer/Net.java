@@ -47,9 +47,18 @@ final class Net {
             channel = p2p == null ? null : p2p.initialize(c, Looper.getMainLooper(), null);
             if (channel == null) { g.failed("Este teléfono no tiene Wi-Fi Direct"); return; }
             final WifiP2pManager.ActionListener start = new WifiP2pManager.ActionListener() {
+                private boolean retried;
                 @Override public void onSuccess() { info(g, 0); }
                 @Override public void onFailure(int reason) {
-                    g.failed("No se pudo crear la red. Enciende el Wi-Fi y la ubicación (código " + reason + ")");
+                    // El primer intento puede fallar mientras el sistema libera un grupo anterior.
+                    if (!retried) {
+                        retried = true;
+                        final WifiP2pManager.ActionListener again = this;
+                        main.postDelayed(() -> { if (p2p != null) create(again, g); }, 1500);
+                        return;
+                    }
+                    g.failed("No se pudo crear la red. Apaga el punto de acceso, apaga y enciende el Wi-Fi, "
+                            + "o usa «Los dos en el mismo Wi-Fi» (código " + reason + ")");
                 }
             };
             p2p.removeGroup(channel, new WifiP2pManager.ActionListener() {
@@ -94,6 +103,8 @@ final class Net {
             leave(c);
             joined = new ConnectivityManager.NetworkCallback() {
                 @Override public void onAvailable(Network n) { net[0] = n; wait.countDown(); }
+                // Android 8+: se llama si la persona rechaza la red; así no se espera un minuto
+                public void onUnavailable() { wait.countDown(); }
             };
             cm.requestNetwork(req.build(), joined);
             wait.await(60, TimeUnit.SECONDS);
@@ -112,14 +123,25 @@ final class Net {
         return SocketFactory.getDefault();
     }
 
-    static Socket connect(SocketFactory f, List<String> ips, int port) throws Exception {
+    /** Prueba la fábrica dada y también la red Wi-Fi: sin internet, Android mandaría todo por los datos móviles. */
+    static Socket connect(Context c, SocketFactory f, List<String> ips, int port) throws Exception {
         long end = System.currentTimeMillis() + 30000;
         IOException last = new IOException("sin dirección");
+        ConnectivityManager cm = (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
         do {
-            for (String ip : ips) {
-                Socket s = f.createSocket();
-                try { s.connect(new InetSocketAddress(ip, port), 3000); return s; }
-                catch (IOException e) { last = e; s.close(); }
+            List<SocketFactory> ways = new ArrayList<>();
+            ways.add(f);
+            for (Network n : cm.getAllNetworks()) {
+                NetworkCapabilities k = cm.getNetworkCapabilities(n);
+                if (k != null && k.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) ways.add(n.getSocketFactory());
+            }
+            for (String ip : ips) for (SocketFactory way : ways) {
+                Socket s = null;
+                try {
+                    s = way.createSocket();
+                    s.connect(new InetSocketAddress(ip, port), 3000);
+                    return s;
+                } catch (IOException e) { last = e; if (s != null) s.close(); }
             }
             Thread.sleep(1000);
         } while (System.currentTimeMillis() < end);

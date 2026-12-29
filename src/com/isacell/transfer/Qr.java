@@ -42,8 +42,11 @@ final class Qr {
                 if (camera == null) return;
                 Camera.Parameters p = camera.getParameters();
                 Camera.Size best = p.getPreviewSize();
+                int bestArea = 0;
                 for (Camera.Size s : p.getSupportedPreviewSizes())
-                    if (s.width <= 1280 && s.width * s.height > (best.width > 1280 ? 0 : best.width * best.height)) best = s;
+                    if (s.width <= 1600 && s.width * 3 == s.height * 4 && s.width * s.height > bestArea) {
+                        best = s; bestArea = s.width * s.height;
+                    }
                 p.setPreviewSize(best.width, best.height);
                 if (p.getSupportedFocusModes().contains("continuous-picture")) p.setFocusMode("continuous-picture");
                 camera.setParameters(p);

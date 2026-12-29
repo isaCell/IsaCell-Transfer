@@ -1,10 +1,15 @@
 package com.isacell.transfer;
 
+import android.location.LocationManager;
+import android.net.wifi.WifiManager;
+
 import android.Manifest;
 import android.app.*;
 import android.content.*;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.drawable.RippleDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -20,7 +25,7 @@ import java.util.*;
 import javax.net.SocketFactory;
 
 public class Main extends Activity {
-    private static final int BG = 0xff06080f, CARD = 0xff101625, TEXT = 0xffeaf0ff, DIM = 0xff8b95b0, CYAN = 0xff22e6ff, VIOLET = 0xff8b5cf6;
+    private static final int LINE = 0xff222c45, BG = 0xff06080f, CARD = 0xff101625, TEXT = 0xffeaf0ff, DIM = 0xff8b95b0, CYAN = 0xff22e6ff, VIOLET = 0xff8b5cf6;
     private static final int PORT = 47990;
     private LinearLayout page;
     private Runnable afterPermission, afterResume, back;
@@ -29,9 +34,13 @@ public class Main extends Activity {
     private volatile ServerSocket server;
     private volatile Socket socket;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    private volatile int session;   // cambia al cancelar: los hilos viejos ya no tocan la pantalla
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
+        getWindow().setStatusBarColor(BG);
+        getWindow().setNavigationBarColor(BG);
         home();
     }
 
@@ -51,8 +60,14 @@ public class Main extends Activity {
         page.setPadding(dp(20), dp(24), dp(20), dp(24));
         s.addView(page);
         setContentView(s);
-        TextView t = text(title, 26, CYAN);
+        TextView t = text(title, 24, CYAN);
+        t.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
         t.setLetterSpacing(0.06f);
+        View line = new View(this);
+        line.setBackground(round(CYAN, VIOLET));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(56), dp(4));
+        p.bottomMargin = dp(10);
+        page.addView(line, p);
     }
 
     private TextView text(CharSequence s, int size, int color) {
@@ -61,6 +76,7 @@ public class Main extends Activity {
         t.setTextSize(size);
         t.setTextColor(color);
         t.setPadding(0, dp(6), 0, dp(6));
+        t.setLineSpacing(dp(2), 1f);
         page.addView(t);
         return t;
     }
@@ -72,29 +88,95 @@ public class Main extends Activity {
         return g;
     }
 
+    /** Fondo con efecto al tocar. */
+    private RippleDrawable touch(GradientDrawable g) {
+        return new RippleDrawable(ColorStateList.valueOf(0x40ffffff), g, null);
+    }
+
+    private GradientDrawable outlined() {
+        GradientDrawable g = round(CARD);
+        g.setStroke(dp(1), LINE);
+        return g;
+    }
+
+    private void add(View v, int top) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+        p.topMargin = dp(top);
+        page.addView(v, p);
+    }
+
     private Button button(String label, boolean primary, Runnable run) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
         b.setTextSize(16);
         b.setTextColor(primary ? BG : TEXT);
-        b.setBackground(primary ? round(CYAN, VIOLET) : round(CARD));
+        b.setBackground(touch(primary ? round(CYAN, VIOLET) : outlined()));
+        b.setStateListAnimator(null);
+        b.setMinHeight(dp(52));
         b.setPadding(dp(16), dp(14), dp(16), dp(14));
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-        p.topMargin = dp(12);
-        page.addView(b, p);
+        add(b, 12);
         b.setOnClickListener(v -> run.run());
         return b;
     }
 
+    /** Tarjeta grande: título y explicación. */
+    private void card(String title, String sub, int accent, Runnable run) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable g = round(CARD);
+        g.setStroke(dp(2), accent);
+        box.setBackground(touch(g));
+        box.setPadding(dp(20), dp(18), dp(20), dp(18));
+        TextView a = new TextView(this);
+        a.setText(title);
+        a.setTextSize(22);
+        a.setTextColor(accent);
+        a.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        box.addView(a);
+        TextView b = new TextView(this);
+        b.setText(sub);
+        b.setTextSize(14);
+        b.setTextColor(DIM);
+        box.addView(b);
+        box.setClickable(true);
+        box.setFocusable(true);
+        box.setOnClickListener(v -> run.run());
+        add(box, 14);
+    }
+
+    /** Dos botones en la misma fila. */
+    private void pair(String a, Runnable first, String b, Runnable second) {
+        LinearLayout line = new LinearLayout(this);
+        Button x = button(a, false, first), y = button(b, false, second);
+        page.removeView(x);
+        page.removeView(y);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1), q = new LinearLayout.LayoutParams(0, -2, 1);
+        q.leftMargin = dp(10);
+        line.addView(x, p);
+        line.addView(y, q);
+        add(line, 10);
+    }
+
+    private CheckBox check() {
+        CheckBox c = new CheckBox(this);
+        c.setTextColor(TEXT);
+        c.setButtonTintList(ColorStateList.valueOf(CYAN));
+        return c;
+    }
+
     private void home() {
         busy = false;
+        afterResume = null;
         begin("ISACELL TRANSFER", null);
         text("Pasa tus datos de un teléfono a otro por Wi-Fi, sin internet y sin cables.", 16, DIM);
-        button("📤  Enviar\nTeléfono viejo", true, this::askSend);
-        button("📥  Recibir\nTeléfono nuevo", true, this::askReceive);
-        text("1. Instala la app en los dos teléfonos.\n2. En el nuevo toca Recibir.\n3. En el viejo toca Enviar y escanea el código.", 15, TEXT);
-        button("Correo, WhatsApp y lo que no se copia", false, this::help);
+        card("📤  Enviar", "Este es el teléfono viejo", CYAN, this::askSend);
+        card("📥  Recibir", "Este es el teléfono nuevo", VIOLET, this::askReceive);
+        TextView how = text("1.  Instala la app en los dos teléfonos.\n2.  En el nuevo toca Recibir.\n3.  En el viejo toca Enviar y escanea el código.", 15, TEXT);
+        how.setBackground(round(CARD));
+        how.setPadding(dp(18), dp(14), dp(18), dp(14));
+        ((LinearLayout.LayoutParams) how.getLayoutParams()).topMargin = dp(18);
+        button("Ayuda: WhatsApp, correo y lo que no se copia", false, this::help);
         text("IsaCell · Puerto Plata · isacell.store", 12, DIM).setGravity(Gravity.CENTER);
     }
 
@@ -179,7 +261,7 @@ public class Main extends Activity {
         begin("BUSCANDO…", this::home);
         text("Contando tus archivos. Puede tardar un momento.", 16, DIM);
         final View screen = page;
-        new Thread(() -> {
+        new Thread(() -> { try {
             final List<String> labels = new ArrayList<>();
             final List<List<Xfer.Item>> groups = new ArrayList<>();
             List<List<Xfer.Item>> files = Scan.files(Environment.getExternalStorageDirectory());
@@ -210,7 +292,9 @@ public class Main extends Activity {
                 for (int i = 0; i < on.length; i++) on[i] = !groups.get(i).isEmpty() && i != groups.size() - 1;
                 choose(labels, groups);
             });
-        }).start();
+        } catch (RuntimeException | OutOfMemoryError e) {
+            ui.post(() -> { if (page == screen) finished("NO SE PUDO REVISAR", "Android no dejó leer los archivos: " + e.getMessage(), null); });
+        } }).start();
     }
 
     private static long total(List<Xfer.Item> l) {
@@ -232,27 +316,31 @@ public class Main extends Activity {
     private void choose(List<String> labels, List<List<Xfer.Item>> groups) {
         begin("¿QUÉ ENVIAR?", this::home);
         final TextView sum = text("", 15, CYAN);
-        final Runnable count = () -> sum.setText("Seleccionado: " + Xfer.size(total(chosen(groups))));
-        button("✓ Marcar todo", false, () -> { off.clear(); for (int i = 0; i < on.length; i++) on[i] = !groups.get(i).isEmpty(); choose(labels, groups); });
-        button("Desmarcar todo", false, () -> { off.clear(); Arrays.fill(on, false); choose(labels, groups); });
+        final Runnable count = () -> {
+            List<Xfer.Item> l = chosen(groups);
+            sum.setText("Seleccionado: " + l.size() + " elementos · " + Xfer.size(total(l)));
+        };
+        pair("✓ Marcar todo", () -> { off.clear(); for (int i = 0; i < on.length; i++) on[i] = !groups.get(i).isEmpty(); choose(labels, groups); },
+                "Desmarcar todo", () -> { off.clear(); Arrays.fill(on, false); choose(labels, groups); });
         for (int i = 0; i < labels.size(); i++) {
             final int n = i;
             final List<Xfer.Item> g = groups.get(i);
             int out = 0;
             for (Xfer.Item it : g) if (off.contains(it)) out++;
-            CheckBox c = new CheckBox(this);
+            CheckBox c = check();
             c.setText(labels.get(i) + (on[i] && out > 0 ? "\nElegido: " + Xfer.size(total(g) - total(removed(g))) : ""));
-            c.setTextColor(TEXT);
             c.setTextSize(16);
-            c.setPadding(dp(8), dp(12), dp(8), dp(4));
+            c.setPadding(dp(8), dp(12), dp(8), dp(12));
+            c.setBackground(outlined());
+            c.setAlpha(g.isEmpty() ? 0.45f : 1f);
             c.setEnabled(!g.isEmpty());
             c.setChecked(on[i]);
             c.setOnCheckedChangeListener((v, checked) -> {
                 on[n] = checked;
-                off.removeAll(g);
+                for (Xfer.Item it : g) off.remove(it);
                 count.run();
             });
-            page.addView(c);
+            add(c, 8);
             if (!g.isEmpty() && (g.get(0).type == Xfer.FILE || g.get(0).type == Xfer.APP) && i != Scan.WHATSAPP) {
                 TextView one = text("      Elegir uno por uno ›", 14, CYAN);
                 one.setOnClickListener(v -> pick(labels, groups, n));
@@ -307,11 +395,11 @@ public class Main extends Activity {
 
         stopCamera();
         final Runnable done = () -> {
-            off.removeAll(groups.get(n));
+            for (Xfer.Item it : groups.get(n)) off.remove(it);
             boolean any = false;
             for (Row r : rows) if (r.marked) any = true; else off.addAll(r.items);
             on[n] = any;
-            if (!any) off.removeAll(groups.get(n));
+            if (!any) for (Xfer.Item it : groups.get(n)) off.remove(it);
             choose(labels, groups);
         };
         back = done;
@@ -325,7 +413,7 @@ public class Main extends Activity {
             @Override public Object getItem(int i) { return rows.get(i); }
             @Override public long getItemId(int i) { return i; }
             @Override public View getView(int i, View old, android.view.ViewGroup parent) {
-                CheckBox c = old != null ? (CheckBox) old : new CheckBox(Main.this);
+                CheckBox c = old != null ? (CheckBox) old : check();
                 final Row r = rows.get(i);
                 c.setOnCheckedChangeListener(null);
                 c.setText(r.title + "\n" + Xfer.size(r.size) + " · " + r.where);
@@ -337,8 +425,10 @@ public class Main extends Activity {
                 return c;
             }
         };
-        button("✓ Todo", false, () -> { for (Row r : rows) r.marked = true; adapter.notifyDataSetChanged(); });
-        button("Nada", false, () -> { for (Row r : rows) r.marked = false; adapter.notifyDataSetChanged(); });
+        TextView head = text(labels.get(n).split("\n")[0], 22, CYAN);
+        head.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
+        pair("✓ Todo", () -> { for (Row r : rows) r.marked = true; adapter.notifyDataSetChanged(); },
+                "Nada", () -> { for (Row r : rows) r.marked = false; adapter.notifyDataSetChanged(); });
         ListView list = new ListView(this);
         list.setAdapter(adapter);
         page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -371,6 +461,7 @@ public class Main extends Activity {
         });
         int w = getResources().getDisplayMetrics().widthPixels - dp(40);
         page.addView(camera, new LinearLayout.LayoutParams(w, w * 4 / 3));
+        button("Volver", false, goBack);
     }
 
     private EditText field(String hint, int type) {
@@ -379,7 +470,9 @@ public class Main extends Activity {
         e.setInputType(type);
         e.setTextColor(TEXT);
         e.setHintTextColor(DIM);
-        page.addView(e);
+        e.setBackground(outlined());
+        e.setPadding(dp(16), dp(14), dp(16), dp(14));
+        add(e, 12);
         return e;
     }
 
@@ -397,28 +490,36 @@ public class Main extends Activity {
 
     private TextView status, detail;
     private ProgressBar bar;
+    private TextView percent;
 
     private void working(String title) {
         begin(title, null);
-        status = text("Preparando…", 18, TEXT);
+        percent = text("0 %", 56, TEXT);
+        percent.setGravity(Gravity.CENTER);
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
-        page.addView(bar, new LinearLayout.LayoutParams(-1, dp(24)));
+        bar.setProgressTintList(ColorStateList.valueOf(CYAN));
+        bar.setScaleY(2.5f);
+        add(bar, 4);
+        status = text("Preparando…", 17, CYAN);
         detail = text("", 14, DIM);
         text("No cierres la app ni alejes los teléfonos.", 14, DIM);
         button("Cancelar", false, () -> { closeAll(); home(); });
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
-    private Xfer.Progress progress() {
-        final long[] mark = {System.currentTimeMillis(), 0, 0};
+    private Xfer.Progress progress(final int my) {
+        final long[] mark = {System.currentTimeMillis(), 0};
         return (done, total, n, files, name) -> {
             long now = System.currentTimeMillis();
             if (now - mark[0] < 400 && done < total) return;
             final long speed = (done - mark[1]) * 1000 / Math.max(1, now - mark[0]);
             mark[0] = now; mark[1] = done;
             ui.post(() -> {
-                bar.setProgress(total == 0 ? 1000 : (int) (done * 1000 / total));
+                if (my != session) return;
+                int permille = total == 0 ? 1000 : (int) (done * 1000 / total);
+                bar.setProgress(permille);
+                percent.setText(permille / 10 + " %");
                 long left = speed > 0 ? (total - done) / speed : 0;
                 status.setText(Xfer.size(done) + " de " + Xfer.size(total) + " · " + Xfer.size(speed) + "/s");
                 detail.setText("Archivo " + n + " de " + files + (left > 0 ? " · faltan " + (left / 60) + " min " + (left % 60) + " s" : "") + "\n" + name);
@@ -429,24 +530,29 @@ public class Main extends Activity {
     private void send(List<Xfer.Item> items, String code, List<String> ips, int port, String ssid, String pass) {
         working("ENVIANDO");
         busy = true;
+        final int my = session;
         Keep.start(this);
         new Thread(() -> {
             try {
                 SocketFactory f = SocketFactory.getDefault();
                 if (!ssid.isEmpty()) {
-                    ui.post(() -> status.setText("Conectando con el teléfono nuevo… Si Android pregunta, acepta."));
+                    ui.post(() -> { if (my == session) status.setText("Conectando con el teléfono nuevo… Si Android pregunta, acepta."); });
                     f = Net.join(this, ssid, pass);
                 }
-                try (Socket s = Net.connect(f, ips, port)) {
+                if (my != session) return;
+                try (Socket s = Net.connect(this, f, ips, port)) {
+                    if (my != session) return;
                     socket = s;
-                    s.setSoTimeout(180000);
+                    s.setSoTimeout(60000);
                     Wire w = Wire.client(s.getInputStream(), s.getOutputStream(), code);
-                    ui.post(() -> status.setText("Comparando lo que ya tiene…"));
-                    Xfer.Result r = Xfer.send(w, items, progress());
-                    ui.post(() -> finished("¡LISTO!", "Enviados: " + r.sent + "\nYa estaban: " + r.skipped + "\nCon error: " + r.failed, null));
+                    ui.post(() -> { if (my == session) status.setText("Comparando lo que ya tiene…"); });
+                    Xfer.Result r = Xfer.send(w, items, progress(my));
+                    ui.post(() -> { if (my == session) finished("¡LISTO!", "Enviados: " + r.sent + "\nYa estaban: " + r.skipped + "\nCon error: " + r.failed, null); });
                 }
             } catch (Exception e) {
-                ui.post(() -> { if (busy) finished("SE DETUVO", e.getMessage() + "\n\nVuelve a intentarlo: continúa donde quedó.", null); });
+                ui.post(() -> {
+                    if (my == session) finished("SE DETUVO", e.getMessage() + "\n\nEn el teléfono nuevo aparece otra vez el código: vuelve a enviar y continúa donde quedó.", null);
+                });
             }
         }).start();
     }
@@ -463,20 +569,52 @@ public class Main extends Activity {
         begin("RECIBIR", this::home);
         text("¿Cómo conectamos los teléfonos?", 16, DIM);
         button("⚡ Sin router (Wi-Fi Direct)\nRecomendado", true, () -> {
-            String[] p = Build.VERSION.SDK_INT >= 33 ? new String[]{"android.permission.NEARBY_WIFI_DEVICES"}
-                    : new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION};
-            need(p, () -> {
-                working("CREANDO LA RED");
-                Net.createGroup(this, new Net.Group() {
-                    @Override public void ready(String ssid, String pass) { listen(ssid, pass); }
-                    @Override public void failed(String why) { Net.leave(Main.this); howToConnect(); toast(why); }
-                });
-            });
+            String fine = Manifest.permission.ACCESS_FINE_LOCATION, coarse = Manifest.permission.ACCESS_COARSE_LOCATION;
+            need(Build.VERSION.SDK_INT >= 33 ? new String[]{"android.permission.NEARBY_WIFI_DEVICES", fine, coarse}
+                    : new String[]{fine, coarse}, this::startGroup);
         });
         button("Los dos en el mismo Wi-Fi", false, () -> {
             if (Net.addresses().isEmpty()) toast("Conecta este teléfono al Wi-Fi primero");
             else listen("", "");
         });
+    }
+
+    /** Comprueba lo que Android exige antes de crear la red y dice exactamente qué falta. */
+    private void startGroup() {
+        boolean modern = Build.VERSION.SDK_INT >= 33;
+        if (!has(modern ? "android.permission.NEARBY_WIFI_DEVICES" : Manifest.permission.ACCESS_FINE_LOCATION)) {
+            toast(modern ? "Permite «Dispositivos cercanos» en Permisos" : "Permite la ubicación precisa en Permisos");
+            open(new Intent("android.settings.APPLICATION_DETAILS_SETTINGS", Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        WifiManager w = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (w != null && !w.isWifiEnabled()) {
+            toast("Enciende el Wi-Fi y vuelve a tocar el botón");
+            open(new Intent("android.settings.WIFI_SETTINGS"));
+            return;
+        }
+        LocationManager l = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        if (!modern && l != null && !l.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                && !l.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            toast("Enciende la ubicación y vuelve a tocar el botón");
+            open(new Intent("android.settings.LOCATION_SOURCE_SETTINGS"));
+            return;
+        }
+        begin("CREANDO LA RED", () -> { closeAll(); howToConnect(); });
+        text("Un momento…", 16, DIM);
+        add(new ProgressBar(this), 12);
+        final int my = session;
+        Net.createGroup(this, new Net.Group() {
+            @Override public void ready(String ssid, String pass) { if (my == session) listen(ssid, pass); }
+            @Override public void failed(String why) {
+                if (my != session) return;
+                Net.leave(Main.this); howToConnect(); toast(why);
+            }
+        });
+    }
+
+    private void open(Intent i) {
+        try { startActivity(i); } catch (Exception e) { toast("Ábrelo desde Ajustes"); }
     }
 
     private void listen(String ssid, String pass) {
@@ -486,23 +624,36 @@ public class Main extends Activity {
             server.setReuseAddress(true);
             server.bind(new InetSocketAddress(PORT));
         } catch (IOException e) { toast("No se pudo abrir la conexión: " + e.getMessage()); home(); return; }
-        busy = true;
         List<String> ips = ssid.isEmpty() ? Net.addresses() : Collections.singletonList("192.168.49.1");
+        final int my = session;
+        showCode(code, ssid, pass, ips, "Esperando al teléfono viejo…");
+        new Thread(() -> serve(server, code, my, notice -> showCode(code, ssid, pass, ips, notice))).start();
+    }
+
+    interface Again { void show(String notice); }
+
+    private void showCode(String code, String ssid, String pass, List<String> ips, String notice) {
         begin("ESCANEA CON EL VIEJO", () -> { closeAll(); home(); });
+        busy = true;
+        status = text(notice, 17, CYAN);
         try {
             String qr = "ITX1|" + code + "|" + PORT + "|" + join(ips) + "|" + b64(ssid) + "|" + b64(pass);
             ImageView img = new ImageView(this);
-            int w = Math.min(dp(320), getResources().getDisplayMetrics().widthPixels - dp(40));
+            int w = Math.min(dp(300), getResources().getDisplayMetrics().widthPixels - dp(64));
             img.setImageBitmap(Qr.draw(qr, w));
-            img.setPadding(0, dp(8), 0, dp(8));
-            page.addView(img, new LinearLayout.LayoutParams(-1, w));
+            GradientDrawable white = round(0xffffffff);
+            img.setBackground(white);
+            img.setPadding(dp(8), dp(8), dp(8), dp(8));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w + dp(16), w + dp(16));
+            p.gravity = Gravity.CENTER_HORIZONTAL;
+            p.topMargin = dp(8);
+            page.addView(img, p);
         } catch (Exception e) { text("No se pudo dibujar el código; usa los datos de abajo.", 15, DIM); }
-        status = text("Esperando al teléfono viejo…", 17, CYAN);
-        text((ssid.isEmpty() ? "" : "Red: " + ssid + "\nClave: " + pass + "\n") + "Dirección: " + join(ips)
+        TextView data = text((ssid.isEmpty() ? "" : "Red: " + ssid + "\nClave: " + pass + "\n") + "Dirección: " + join(ips)
                 + "\nCódigo: " + code.substring(0, 4) + " " + code.substring(4, 8) + " " + code.substring(8), 15, TEXT);
+        data.setTextIsSelectable(true);
         button("Cancelar", false, () -> { closeAll(); home(); });
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        new Thread(() -> serve(server, code)).start();
     }
 
     private static String join(List<String> l) {
@@ -546,36 +697,41 @@ public class Main extends Activity {
         if (paths.length > 0) MediaScannerConnection.scanFile(getApplicationContext(), paths, null, null);
     }
 
-    private void serve(ServerSocket ss, String code) {
-        while (!ss.isClosed()) {
+    private void serve(ServerSocket ss, String code, final int my, final Again again) {
+        while (!ss.isClosed() && my == session) {
             final boolean[] started = {false};
+            boolean known = false;
             try (Socket s = ss.accept()) {
                 socket = s;
-                s.setSoTimeout(180000);
+                s.setSoTimeout(60000);
                 Wire w = Wire.server(s.getInputStream(), s.getOutputStream(), code);
-                Xfer.Progress p = progress();
+                known = true;
+                Xfer.Progress p = progress(my);
                 Xfer.Result r = Xfer.receive(w, store(), (done, total, n, files, name) -> {
                     if (!started[0]) {
                         started[0] = true;
-                        ui.post(() -> { if (busy) working("RECIBIENDO"); });
+                        ui.post(() -> { if (my == session) working("RECIBIENDO"); });
                         Keep.start(this);
                     }
                     p.at(done, total, n, files, name);
                 });
                 // esperar a que el viejo lea el resultado antes de cerrar la red
                 try { s.setSoTimeout(5000); s.getInputStream().read(); } catch (IOException ignored) { }
-                imported(r);
+                if (my == session) imported(r, my);
                 return;
             } catch (Exception e) {
-                if (ss.isClosed()) return;
+                if (ss.isClosed() || my != session) return;
                 scanMedia();
-                if (started[0]) ui.post(() -> { if (status != null) status.setText("Se cortó. En el viejo vuelve a enviar y continúa."); });
+                if (!known) continue;   // alguien sin el código: se ignora
+                final String why = started[0] || e.getMessage() == null ? "Se cortó. Vuelve a enviar desde el viejo y continúa."
+                        : "No se pudo recibir: " + e.getMessage();
+                ui.post(() -> { if (my == session) again.show(why); });
             }
         }
     }
 
-    private void imported(Xfer.Result r) {
-        ui.post(() -> { if (status != null) status.setText("Guardando contactos y calendario…"); });
+    private void imported(Xfer.Result r, int my) {
+        ui.post(() -> { if (my == session) status.setText("Guardando contactos y calendario…"); });
         StringBuilder msg = new StringBuilder("Archivos recibidos: " + r.sent + "\nYa estaban: " + r.skipped + "\nCon error: " + r.failed);
         for (Xfer.Item i : r.received) {
             try {
@@ -587,7 +743,7 @@ public class Main extends Activity {
             }
         }
         scanMedia();
-        ui.post(() -> finished("¡LISTO!", msg.toString(), new File(Environment.getExternalStorageDirectory(), "Download/IsaCell Transfer/Apps")));
+        ui.post(() -> { if (my == session) finished("¡LISTO!", msg.toString(), new File(Environment.getExternalStorageDirectory(), "Download/IsaCell Transfer/Apps")); });
     }
 
     private void finished(String title, String message, File apps) {
@@ -661,6 +817,7 @@ public class Main extends Activity {
     private void stopCamera() { if (camera != null) { camera.release(); camera = null; } }
 
     private void closeAll() {
+        session++;
         busy = false;
         try { if (server != null) server.close(); } catch (IOException ignored) { }
         try { if (socket != null) socket.close(); } catch (IOException ignored) { }
